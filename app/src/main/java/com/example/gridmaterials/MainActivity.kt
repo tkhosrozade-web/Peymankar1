@@ -1,5 +1,6 @@
 package com.example.gridmaterials
 
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,15 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.ListAlt
+import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,16 +53,94 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.apache.poi.ss.usermodel.DataFormatter
+import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import java.util.UUID
+
+data class SketchExcelItem(
+    val section: String,
+    val codeOrType: String,
+    val title: String,
+    val unit: String,
+    val qty: Double
+)
+
+data class SketchOutputEntry(
+    val id: String,
+    val pageType: String,
+    val section: String,
+    val itemLabel: String,
+    val qty: Double,
+    val unit: String
+)
+
+private object SketchData {
+    val transList = listOf("10", "15", "25", "50", "75")
+    val lineList = listOf("1F", "2F", "3F", "T")
+    val onlyItemsList = listOf("کنتور", "جرقه گیر", "برق گیر")
+
+    val sampleExcel = listOf(
+        SketchExcelItem("ترانس", "10", "اقلام ترانس 10", "عدد", 1.0),
+        SketchExcelItem("ترانس", "15", "اقلام ترانس 15", "عدد", 1.0),
+        SketchExcelItem("ترانس", "25", "اقلام ترانس 25", "عدد", 1.0),
+        SketchExcelItem("ترانس", "50", "اقلام ترانس 50", "عدد", 1.0),
+        SketchExcelItem("ترانس", "75", "اقلام ترانس 75", "عدد", 1.0),
+        SketchExcelItem("خط", "1F", "اقلام خط 1F", "متر", 100.0),
+        SketchExcelItem("خط", "2F", "اقلام خط 2F", "متر", 100.0),
+        SketchExcelItem("خط", "3F", "اقلام خط 3F", "متر", 100.0),
+        SketchExcelItem("خط", "T", "اقلام خط T", "متر", 100.0),
+        SketchExcelItem("اقلام فقط", "کنتور", "کنتور", "عدد", 1.0),
+        SketchExcelItem("اقلام فقط", "جرقه گیر", "جرقه گیر", "عدد", 1.0),
+        SketchExcelItem("اقلام فقط", "برق گیر", "برق گیر", "عدد", 1.0)
+    )
+}
+
+private fun parseSketchExcel(context: Context, uri: Uri): Result<List<SketchExcelItem>> {
+    return runCatching {
+        val stream = context.contentResolver.openInputStream(uri)
+            ?: error("فایل اکسل باز نشد.")
+
+        stream.use { input ->
+            XSSFWorkbook(input).use { wb ->
+                val sheet = wb.getSheetAt(0)
+                val formatter = DataFormatter()
+                val items = mutableListOf<SketchExcelItem>()
+
+                for (r in 1..sheet.lastRowNum) {
+                    val row = sheet.getRow(r) ?: continue
+                    val section = formatter.formatCellValue(row.getCell(0)).trim()
+                    val code = formatter.formatCellValue(row.getCell(1)).trim()
+                    val title = formatter.formatCellValue(row.getCell(2)).trim()
+                    val unit = formatter.formatCellValue(row.getCell(3)).trim().ifEmpty { "عدد" }
+                    val qty = formatter.formatCellValue(row.getCell(4)).trim()
+                        .replace(",", ".")
+                        .toDoubleOrNull() ?: 1.0
+
+                    if (section.isEmpty() && code.isEmpty() && title.isEmpty()) continue
+
+                    items.add(
+                        SketchExcelItem(
+                            section = section.ifEmpty { "ترانس" },
+                            codeOrType = code.ifEmpty { title },
+                            title = title.ifEmpty { code },
+                            unit = unit,
+                            qty = qty
+                        )
+                    )
+                }
+                items
+            }
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                GridMaterialsApp()
+                SketchFourPagesApp()
             }
         }
     }
@@ -72,116 +148,84 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GridMaterialsApp() {
+fun SketchFourPagesApp() {
     val context = LocalContext.current
 
     var currentPage by remember { mutableIntStateOf(0) }
 
-    var transformerExpanded by remember { mutableStateOf(true) }
-    var lineExpanded by remember { mutableStateOf(false) }
-    var extraExpanded by remember { mutableStateOf(false) }
+    var transOpen by remember { mutableStateOf(true) }
+    var lineOpen by remember { mutableStateOf(false) }
+    var onlyItemsOpen by remember { mutableStateOf(false) }
 
-    var selectedSubType by remember { mutableStateOf<String?>(null) }
-    var selectedMainCategory by remember { mutableStateOf<MainCategory?>(null) }
+    var excelItems by remember { mutableStateOf(SketchData.sampleExcel) }
+    var excelSourceLabel by remember { mutableStateOf("نمونه پیش‌فرض") }
+    var excelMessage by remember { mutableStateOf<String?>(null) }
 
-    var excelRows by remember { mutableStateOf(DefaultCatalog.sampleExcelRows) }
-    var excelFileName by remember { mutableStateOf<String?>("لیست نمونه داخلی") }
-    var excelStatusMessage by remember { mutableStateOf<String?>(null) }
+    val page2CombinedOutput = remember { mutableStateListOf<SketchOutputEntry>() }
+    val page3TransOutput = remember { mutableStateListOf<SketchOutputEntry>() }
 
-    val outputItems = remember { mutableStateListOf<SelectedOutputItem>() }
-
-    val excelPickerLauncher = rememberLauncherForActivityResult(
+    val pickExcelLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            readExcelFromUri(context, uri)
+            parseSketchExcel(context, uri)
                 .onSuccess { rows ->
-                    excelRows = rows
-                    excelFileName = uri.lastPathSegment ?: "فایل اکسل"
-                    excelStatusMessage = "تعداد ${rows.size} ردیف با موفقیت از اکسل بارگذاری شد."
+                    excelItems = rows
+                    excelSourceLabel = uri.lastPathSegment ?: "فایل اکسل"
+                    excelMessage = "${rows.size} قلم از اکسل بارگذاری شد."
                 }
                 .onFailure { err ->
-                    excelStatusMessage = "خطا در خواندن اکسل: ${err.message}"
+                    excelMessage = "خطا: ${err.message}"
                 }
         }
     }
 
-    val transformerOptions = remember(excelRows) {
-        val fromExcel = excelRows
-            .filter {
-                it.category.contains("ترانس", ignoreCase = true) ||
-                    it.subType.contains("ترانس", ignoreCase = true)
-            }
-            .map { it.subType }
-            .distinct()
-        if (fromExcel.isNotEmpty()) fromExcel else DefaultCatalog.transformers
-    }
-
-    val lineOptions = remember(excelRows) {
-        val fromExcel = excelRows
-            .filter {
-                it.category.contains("خط", ignoreCase = true) ||
-                    it.subType in DefaultCatalog.lines
-            }
-            .map { it.subType }
-            .distinct()
-        if (fromExcel.isNotEmpty()) fromExcel else DefaultCatalog.lines
-    }
-
-    val extraOptions = remember(excelRows) {
-        val fromExcel = excelRows
-            .filter {
-                it.category.contains("اضاف", ignoreCase = true) ||
-                    it.subType in DefaultCatalog.extraItems
-            }
-            .map { it.subType }
-            .distinct()
-        if (fromExcel.isNotEmpty()) fromExcel else DefaultCatalog.extraItems
-    }
-
-    fun addMatchedExcelItemsToOutput(targetSubType: String, groupLabel: String, multiplier: Double = 1.0) {
-        val matched = excelRows.filter {
-            it.subType.equals(targetSubType, ignoreCase = true) ||
-                it.itemName.equals(targetSubType, ignoreCase = true)
+    fun pushSelected(section: String, codeOrType: String) {
+        val matches = excelItems.filter {
+            it.codeOrType.equals(codeOrType, ignoreCase = true) ||
+                it.title.equals(codeOrType, ignoreCase = true)
         }
-        if (matched.isNotEmpty()) {
-            matched.forEach { row ->
-                outputItems.add(
-                    SelectedOutputItem(
-                        id = UUID.randomUUID().toString(),
-                        sourceGroup = groupLabel,
-                        subType = targetSubType,
-                        itemName = row.itemName,
-                        unit = row.unit,
-                        count = row.quantity * multiplier
-                    )
+        val entriesToAdd = if (matches.isNotEmpty()) {
+            matches.map {
+                SketchOutputEntry(
+                    id = UUID.randomUUID().toString(),
+                    pageType = "خروجی ترانس، خط و اقلام",
+                    section = section,
+                    itemLabel = it.title,
+                    qty = it.qty,
+                    unit = it.unit
                 )
             }
         } else {
-            outputItems.add(
-                SelectedOutputItem(
+            listOf(
+                SketchOutputEntry(
                     id = UUID.randomUUID().toString(),
-                    sourceGroup = groupLabel,
-                    subType = targetSubType,
-                    itemName = targetSubType,
-                    unit = "عدد",
-                    count = multiplier
+                    pageType = "خروجی ترانس، خط و اقلام",
+                    section = section,
+                    itemLabel = codeOrType,
+                    qty = 1.0,
+                    unit = "عدد"
                 )
+            )
+        }
+
+        page2CombinedOutput.addAll(entriesToAdd)
+        if (section == "ترانس") {
+            page3TransOutput.addAll(
+                entriesToAdd.map { it.copy(id = UUID.randomUUID().toString(), pageType = "خروجی ترانس") }
             )
         }
     }
 
     Scaffold(
         topBar = {
-            val pageTitle = when (currentPage) {
-                0 -> "صفحه ۱: ترانس، خط و اقلام اضافی"
-                1 -> "صفحه ۲: لوازم موجود"
-                2 -> "صفحه ۳: خروجی اقلام"
-                else -> "صفحه ۴: لیست اقلام و اکسل"
+            val title = when (currentPage) {
+                0 -> "صفحه ۱: ترانس، خط و اقلام فقط"
+                1 -> "صفحه ۲: خروجی ترانس، خط و اقلام"
+                2 -> "صفحه ۳: خروجی ترانس"
+                else -> "صفحه ۴: خروجی ترانس، خط و ... (اکسل)"
             }
-            TopAppBar(
-                title = { Text(pageTitle, fontWeight = FontWeight.Bold) }
-            )
+            TopAppBar(title = { Text(title, fontWeight = FontWeight.Bold) })
         },
         bottomBar = {
             NavigationBar {
@@ -189,25 +233,25 @@ fun GridMaterialsApp() {
                     selected = currentPage == 0,
                     onClick = { currentPage = 0 },
                     icon = { Icon(Icons.Default.Bolt, contentDescription = null) },
-                    label = { Text("۱. بخش‌ها") }
+                    label = { Text("۱") }
                 )
                 NavigationBarItem(
                     selected = currentPage == 1,
                     onClick = { currentPage = 1 },
-                    icon = { Icon(Icons.Default.Build, contentDescription = null) },
-                    label = { Text("۲. لوازم") }
+                    icon = { Icon(Icons.Default.Outbox, contentDescription = null) },
+                    label = { Text("۲") }
                 )
                 NavigationBarItem(
                     selected = currentPage == 2,
                     onClick = { currentPage = 2 },
-                    icon = { Icon(Icons.Default.AssignmentTurnedIn, contentDescription = null) },
-                    label = { Text("۳. خروجی") }
+                    icon = { Icon(Icons.Default.ListAlt, contentDescription = null) },
+                    label = { Text("۳") }
                 )
                 NavigationBarItem(
                     selected = currentPage == 3,
                     onClick = { currentPage = 3 },
-                    icon = { Icon(Icons.Default.TableChart, contentDescription = null) },
-                    label = { Text("۴. لیست/اکسل") }
+                    icon = { Icon(Icons.Default.UploadFile, contentDescription = null) },
+                    label = { Text("۴") }
                 )
             }
         }
@@ -218,57 +262,34 @@ fun GridMaterialsApp() {
                 .padding(innerPadding)
         ) {
             when (currentPage) {
-                0 -> PageOneSections(
-                    transformerExpanded = transformerExpanded,
-                    onToggleTransformer = { transformerExpanded = !transformerExpanded },
-                    lineExpanded = lineExpanded,
-                    onToggleLine = { lineExpanded = !lineExpanded },
-                    extraExpanded = extraExpanded,
-                    onToggleExtra = { extraExpanded = !extraExpanded },
-                    transformerOptions = transformerOptions,
-                    lineOptions = lineOptions,
-                    extraOptions = extraOptions,
-                    selectedSubType = selectedSubType,
-                    onSelectItem = { category, subType ->
-                        selectedMainCategory = category
-                        selectedSubType = subType
-                        addMatchedExcelItemsToOutput(subType, category.title)
-                    },
-                    onGoToEquipmentPage = { currentPage = 1 }
+                0 -> Page1SketchView(
+                    transOpen = transOpen,
+                    onToggleTrans = { transOpen = !transOpen },
+                    lineOpen = lineOpen,
+                    onToggleLine = { lineOpen = !lineOpen },
+                    onlyItemsOpen = onlyItemsOpen,
+                    onToggleOnlyItems = { onlyItemsOpen = !onlyItemsOpen },
+                    onSelect = { sec, code -> pushSelected(sec, code) }
                 )
 
-                1 -> PageTwoEquipment(
-                    selectedMainCategory = selectedMainCategory,
-                    selectedSubType = selectedSubType,
-                    excelRows = excelRows,
-                    onAddEquipmentToOutput = { itemName, unit, qty ->
-                        val groupName = selectedSubType ?: (selectedMainCategory?.title ?: "لوازم موجود")
-                        outputItems.add(
-                            SelectedOutputItem(
-                                id = UUID.randomUUID().toString(),
-                                sourceGroup = "لوازم موجود ($groupName)",
-                                subType = groupName,
-                                itemName = itemName,
-                                unit = unit,
-                                count = qty
-                            )
-                        )
-                    },
-                    onGoToOutputPage = { currentPage = 2 }
+                1 -> Page2CombinedView(
+                    items = page2CombinedOutput,
+                    onRemove = { id -> page2CombinedOutput.removeAll { it.id == id } },
+                    onClear = { page2CombinedOutput.clear() }
                 )
 
-                2 -> PageThreeOutput(
-                    outputItems = outputItems,
-                    onRemoveItem = { id -> outputItems.removeAll { it.id == id } },
-                    onClearAll = { outputItems.clear() }
+                2 -> Page3TransOnlyView(
+                    items = page3TransOutput,
+                    onRemove = { id -> page3TransOutput.removeAll { it.id == id } },
+                    onClear = { page3TransOutput.clear() }
                 )
 
-                3 -> PageFourExcelList(
-                    excelFileName = excelFileName,
-                    statusMessage = excelStatusMessage,
-                    excelRows = excelRows,
-                    onPickExcelFile = {
-                        excelPickerLauncher.launch(
+                3 -> Page4ExcelView(
+                    sourceLabel = excelSourceLabel,
+                    statusMessage = excelMessage,
+                    excelItems = excelItems,
+                    onPickFile = {
+                        pickExcelLauncher.launch(
                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                         )
                     }
@@ -279,19 +300,14 @@ fun GridMaterialsApp() {
 }
 
 @Composable
-private fun PageOneSections(
-    transformerExpanded: Boolean,
-    onToggleTransformer: () -> Unit,
-    lineExpanded: Boolean,
+private fun Page1SketchView(
+    transOpen: Boolean,
+    onToggleTrans: () -> Unit,
+    lineOpen: Boolean,
     onToggleLine: () -> Unit,
-    extraExpanded: Boolean,
-    onToggleExtra: () -> Unit,
-    transformerOptions: List<String>,
-    lineOptions: List<String>,
-    extraOptions: List<String>,
-    selectedSubType: String?,
-    onSelectItem: (MainCategory, String) -> Unit,
-    onGoToEquipmentPage: () -> Unit
+    onlyItemsOpen: Boolean,
+    onToggleOnlyItems: () -> Unit,
+    onSelect: (String, String) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
@@ -299,74 +315,48 @@ private fun PageOneSections(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (selectedSubType != null) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "انتخاب اخیر: $selectedSubType (به خروجی اضافه شد)",
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(onClick = onGoToEquipmentPage) {
-                            Text("صفحه لوازم")
-                        }
-                    }
-                }
-            }
-        }
-
         item {
-            ExpandableGroupCard(
-                title = "بخش ترانس",
-                expanded = transformerExpanded,
-                onToggle = onToggleTransformer,
-                items = transformerOptions,
-                onItemClick = { onSelectItem(MainCategory.TRANSFORMER, it) }
+            SketchBoxCard(
+                title = "ترانس",
+                expanded = transOpen,
+                onToggle = onToggleTrans,
+                values = SketchData.transList,
+                onItemClick = { onSelect("ترانس", it) }
             )
         }
-
         item {
-            ExpandableGroupCard(
-                title = "بخش خط",
-                expanded = lineExpanded,
+            SketchBoxCard(
+                title = "خط",
+                expanded = lineOpen,
                 onToggle = onToggleLine,
-                items = lineOptions,
-                onItemClick = { onSelectItem(MainCategory.LINE, it) }
+                values = SketchData.lineList,
+                onItemClick = { onSelect("خط", it) }
             )
         }
-
         item {
-            ExpandableGroupCard(
-                title = "بخش اقلام اضافی",
-                expanded = extraExpanded,
-                onToggle = onToggleExtra,
-                items = extraOptions,
-                onItemClick = { onSelectItem(MainCategory.EXTRA_ITEMS, it) }
+            SketchBoxCard(
+                title = "اقلام فقط",
+                expanded = onlyItemsOpen,
+                onToggle = onToggleOnlyItems,
+                values = SketchData.onlyItemsList,
+                onItemClick = { onSelect("اقلام فقط", it) }
             )
         }
     }
 }
 
 @Composable
-private fun ExpandableGroupCard(
+private fun SketchBoxCard(
     title: String,
     expanded: Boolean,
     onToggle: () -> Unit,
-    items: List<String>,
+    values: List<String>,
     onItemClick: (String) -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -382,7 +372,6 @@ private fun ExpandableGroupCard(
                     contentDescription = null
                 )
             }
-
             AnimatedVisibility(visible = expanded) {
                 Column(
                     modifier = Modifier
@@ -390,12 +379,12 @@ private fun ExpandableGroupCard(
                         .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items.forEach { label ->
+                    values.forEach { v ->
                         OutlinedButton(
-                            onClick = { onItemClick(label) },
+                            onClick = { onItemClick(v) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(label)
+                            Text(v)
                         }
                     }
                 }
@@ -405,62 +394,29 @@ private fun ExpandableGroupCard(
 }
 
 @Composable
-private fun PageTwoEquipment(
-    selectedMainCategory: MainCategory?,
-    selectedSubType: String?,
-    excelRows: List<ExcelItemRow>,
-    onAddEquipmentToOutput: (String, String, Double) -> Unit,
-    onGoToOutputPage: () -> Unit
+private fun Page2CombinedView(
+    items: List<SketchOutputEntry>,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit
 ) {
-    val equipmentList = remember(excelRows, selectedSubType) {
-        val fromExcel = excelRows
-            .filter {
-                it.category.contains("لوازم", ignoreCase = true) ||
-                    (selectedSubType != null && it.subType.equals(selectedSubType, ignoreCase = true))
-            }
-            .map { it.itemName to it.unit }
-            .distinct()
-
-        if (fromExcel.isNotEmpty()) fromExcel
-        else DefaultCatalog.defaultEquipment.map { it to "عدد" }
-    }
-
-    var qtyInput by remember { mutableStateOf("1") }
-    var feedbackText by remember { mutableStateOf<String?>(null) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "مورد فعال: ${selectedSubType ?: selectedMainCategory?.title ?: "انتخاب نشده"}",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold
-        )
-
-        OutlinedTextField(
-            value = qtyInput,
-            onValueChange = { qtyInput = it },
-            label = { Text("مقدار / تعداد") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        if (feedbackText != null) {
-            Text(
-                text = feedbackText!!,
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
-
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            items(equipmentList) { (name, unit) ->
+            Text("خروجی ترانس، خط و اقلام (${items.size})", fontWeight = FontWeight.Bold)
+            if (items.isNotEmpty()) {
+                TextButton(onClick = onClear) { Text("پاک کردن") }
+            }
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(items, key = { it.id }) { entry ->
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
@@ -470,91 +426,57 @@ private fun PageTwoEquipment(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(name, fontWeight = FontWeight.SemiBold)
-                            Text("واحد: $unit", style = MaterialTheme.typography.bodySmall)
+                            Text(entry.itemLabel, fontWeight = FontWeight.Bold)
+                            Text("بخش: ${entry.section} | مقدار: ${entry.qty} ${entry.unit}")
                         }
-                        Button(onClick = {
-                            val amount = qtyInput.replace(",", ".").toDoubleOrNull() ?: 1.0
-                            onAddEquipmentToOutput(name, unit, amount)
-                            feedbackText = "«$name» با مقدار $amount $unit به خروجی اضافه شد."
-                        }) {
-                            Text("ثبت")
+                        IconButton(onClick = { onRemove(entry.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = null)
                         }
                     }
                 }
             }
         }
-
-        Button(
-            onClick = onGoToOutputPage,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("مشاهده صفحه ۳ (خروجی اقلام)")
-        }
     }
 }
 
 @Composable
-private fun PageThreeOutput(
-    outputItems: List<SelectedOutputItem>,
-    onRemoveItem: (String) -> Unit,
-    onClearAll: () -> Unit
+private fun Page3TransOnlyView(
+    items: List<SketchOutputEntry>,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "اقلام خروجی (${outputItems.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            if (outputItems.isNotEmpty()) {
-                TextButton(onClick = onClearAll) {
-                    Text("پاک کردن همه")
-                }
+            Text("خروجی ترانس (${items.size})", fontWeight = FontWeight.Bold)
+            if (items.isNotEmpty()) {
+                TextButton(onClick = onClear) { Text("پاک کردن") }
             }
         }
-
-        if (outputItems.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("هنوز قلمی به خروجی اضافه نشده است.")
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(outputItems, key = { it.id }) { item ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.itemName, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = "${item.sourceGroup} | ${item.subType}",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = "مقدار: ${item.count} ${item.unit}",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
-                            IconButton(onClick = { onRemoveItem(item.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "حذف")
-                            }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(items, key = { it.id }) { entry ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(entry.itemLabel, fontWeight = FontWeight.Bold)
+                            Text("مقدار: ${entry.qty} ${entry.unit}")
+                        }
+                        IconButton(onClick = { onRemove(entry.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = null)
                         }
                     }
                 }
@@ -564,52 +486,33 @@ private fun PageThreeOutput(
 }
 
 @Composable
-private fun PageFourExcelList(
-    excelFileName: String?,
+private fun Page4ExcelView(
+    sourceLabel: String,
     statusMessage: String?,
-    excelRows: List<ExcelItemRow>,
-    onPickExcelFile: () -> Unit
+    excelItems: List<SketchExcelItem>,
+    onPickFile: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Button(
-            onClick = onPickExcelFile,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Button(onClick = onPickFile, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.UploadFile, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
-            Text("انتخاب فایل ورودی اکسل (.xlsx)")
+            Text("انتخاب فایل اکسل (.xlsx)")
         }
-
-        Text("فایل فعال: ${excelFileName ?: "هیچ فایلی انتخاب نشده"}")
-
+        Text("منبع فعلی: $sourceLabel")
         if (statusMessage != null) {
-            Text(
-                text = statusMessage,
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodySmall
-            )
+            Text(statusMessage, color = MaterialTheme.colorScheme.primary)
         }
-
-        Text(
-            text = "ساختار ستون‌های اکسل: ستون A = بخش (ترانس / خط / اقلام اضافی / لوازم)، ستون B = نوع/ظرفیت (مثلا ترانس 50 سه فاز یا 1F)، ستون C = نام قلم، ستون D = واحد، ستون E = مقدار",
-            style = MaterialTheme.typography.bodySmall
-        )
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(excelRows) { row ->
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(excelItems) { row ->
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Text(row.itemName, fontWeight = FontWeight.Bold)
-                        Text("بخش: ${row.category} | زیربخش: ${row.subType}")
-                        Text("مقدار: ${row.quantity} ${row.unit}", style = MaterialTheme.typography.bodySmall)
+                        Text(row.title, fontWeight = FontWeight.Bold)
+                        Text("${row.section} - ${row.codeOrType} | ${row.qty} ${row.unit}")
                     }
                 }
             }
