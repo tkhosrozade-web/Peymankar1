@@ -21,11 +21,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
@@ -244,7 +244,7 @@ fun SketchFourPagesApp() {
                 NavigationBarItem(
                     selected = currentPage == 2,
                     onClick = { currentPage = 2 },
-                    icon = { Icon(Icons.Default.ListAlt, contentDescription = null) },
+                    icon = { Icon(Icons.AutoMirrored.Filled.ListAlt, contentDescription = null) },
                     label = { Text("۳") }
                 )
                 NavigationBarItem(
