@@ -34,11 +34,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -123,13 +125,15 @@ private val BlueYellowColorScheme = lightColorScheme(
     onSurfaceVariant = OnBlueContainer
 )
 
-// ۵ ستون اصلی فایل اکسل: ردیف، کد کالا، نام کالا، واحد، قیمت
-data class ExcelItemFiveCol(
+// قلم خوانده‌شده از اکسل (پشتیبانی از ۴ ستون: ردیف، کد کالا، نام کالا، تعداد؛ و در صورت وجود ستون‌های واحد و قیمت هم می‌خواند)
+data class CatalogItemRow(
+    val id: String = UUID.randomUUID().toString(),
     val rowNumber: String,
     val itemCode: String,
     val itemName: String,
-    val unit: String,
-    val price: Double
+    val qty: Double,
+    val unit: String = "عدد",
+    val price: Double = 0.0
 )
 
 // قلم ثبت‌شده برای یک ترانس یا یک آرایش خط
@@ -137,9 +141,9 @@ data class ConfiguredGroupItem(
     val id: String = UUID.randomUUID().toString(),
     val itemCode: String,
     val itemName: String,
-    val unit: String,
-    val unitPrice: Double,
-    val qty: Double
+    val qty: Double,
+    val unit: String = "عدد",
+    val unitPrice: Double = 0.0
 )
 
 data class OutputEntry(
@@ -154,6 +158,13 @@ data class OutputEntry(
     val isExtraManual: Boolean = false
 ) {
     val totalPrice: Double get() = qty * unitPrice
+}
+
+private enum class ExcelImportTarget {
+    NONE,
+    ALL_TRANSFORMERS,
+    SINGLE_TRANSFORMER,
+    LINE_ARRANGEMENT
 }
 
 private object DefaultTypes {
@@ -188,33 +199,44 @@ private fun parseCleanPrice(raw: String): Double {
     return cleaned.toDoubleOrNull() ?: 0.0
 }
 
-// خواندن ۵ ستون اول: [0] ردیف، [1] کد کالا، [2] نام کالا، [3] واحد، [4] قیمت
-private fun parseFiveColumnExcel(context: Context, uri: Uri): Result<List<ExcelItemFiveCol>> {
+// خواندن اکسل ۴ ستونه: [0] ردیف، [1] کد کالا، [2] نام کالا، [3] تعداد
+private fun parseFourColumnExcel(context: Context, uri: Uri): Result<List<CatalogItemRow>> {
     return runCatching {
         val stream = context.contentResolver.openInputStream(uri)
             ?: error("امکان باز کردن فایل اکسل وجود ندارد.")
 
         stream.use { input ->
             XSSFWorkbook(input).use { wb ->
-                val sheet = wb.getSheet("فاکتور فروش") ?: wb.getSheetAt(0)
+                val sheet = wb.getSheetAt(0)
                 val formatter = DataFormatter()
-                val rows = mutableListOf<ExcelItemFiveCol>()
+                val rows = mutableListOf<CatalogItemRow>()
 
                 for (r in 1..sheet.lastRowNum) {
                     val row = sheet.getRow(r) ?: continue
                     val rowNum = formatter.formatCellValue(row.getCell(0)).trim()
                     val code = formatter.formatCellValue(row.getCell(1)).trim()
                     val name = formatter.formatCellValue(row.getCell(2)).trim()
-                    val unit = formatter.formatCellValue(row.getCell(3)).trim().ifEmpty { "عدد" }
-                    val price = parseCleanPrice(formatter.formatCellValue(row.getCell(4)))
+                    val qtyRaw = formatter.formatCellValue(row.getCell(3)).trim()
+                    val qty = parseCleanDouble(qtyRaw, 1.0)
+
+                    // اگر ستون ۵ و ۶ هم مقدار عددی/واحد داشتند بدون الزام بخواند
+                    val col4Text = formatter.formatCellValue(row.getCell(4)).trim()
+                    val col5Text = formatter.formatCellValue(row.getCell(5)).trim()
+                    val unit = if (col4Text.isNotEmpty() && col4Text.toDoubleOrNull() == null) col4Text else "عدد"
+                    val price = when {
+                        col4Text.toDoubleOrNull() != null -> parseCleanPrice(col4Text)
+                        col5Text.toDoubleOrNull() != null -> parseCleanPrice(col5Text)
+                        else -> 0.0
+                    }
 
                     if (rowNum.isEmpty() && code.isEmpty() && name.isEmpty()) continue
 
                     rows.add(
-                        ExcelItemFiveCol(
+                        CatalogItemRow(
                             rowNumber = rowNum.ifEmpty { r.toString() },
                             itemCode = code.ifEmpty { "-" },
                             itemName = name.ifEmpty { code.ifEmpty { "قلم ${rows.size + 1}" } },
+                            qty = if (qty <= 0.0) 1.0 else qty,
                             unit = unit,
                             price = price
                         )
@@ -255,42 +277,48 @@ class MainActivity : ComponentActivity() {
 fun GridEstimationApp() {
     val context = LocalContext.current
 
-    var currentPage by remember { mutableIntStateOf(3) } // شروع راحت یا ناوبری بین ۴ صفحه
+    var currentPage by remember { mutableIntStateOf(3) }
 
     var transOpen by remember { mutableStateOf(true) }
     var lineOpen by remember { mutableStateOf(true) }
     var extraOpen by remember { mutableStateOf(false) }
 
-    // لیست ۵ ستونه خوانده‌شده از اکسل
-    var excelRows by remember { mutableStateOf<List<ExcelItemFiveCol>>(emptyList()) }
+    // لیست اقلام واردشده از اکسل
+    val excelItems = remember { mutableStateListOf<CatalogItemRow>() }
     var excelFileName by remember { mutableStateOf("هنوز فایل اکسل انتخاب نشده است") }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    // لیست ترانس‌ها و آرایش‌های خط قابل گسترش از داخل برنامه
-    val transformerTypes = remember { mutableStateListOf<String>().apply { addAll(DefaultTypes.transformers) } }
+    // لیست ثابت ترانس‌ها (بدون امکان افزودن نوع ترانس جدید) و لیست آرایش‌های خط (قابل افزودن)
+    val transformerTypes = remember { DefaultTypes.transformers }
     val lineTypes = remember { mutableStateListOf<String>().apply { addAll(DefaultTypes.lineArrangements) } }
 
     // اقلام تنظیم‌شده برای هر ترانس و برای هر آرایش خط
     val transformerConfigs = remember { mutableStateMapOf<String, MutableList<ConfiguredGroupItem>>() }
     val lineConfigs = remember { mutableStateMapOf<String, MutableList<ConfiguredGroupItem>>() }
 
-    // لیست خروجی‌های صفحه ۲ و صفحه ۳
+    // آخرین لیست ثبت‌شده از ترانس یا آرایش خط برای نمایش فوری پس از ثبت
+    val lastRegisteredList = remember { mutableStateListOf<OutputEntry>() }
+    var lastRegisteredTitle by remember { mutableStateOf<String?>(null) }
+
+    // خروجی‌های صفحه ۲ و صفحه ۳
     val page2Output = remember { mutableStateListOf<OutputEntry>() }
     val page3TransOutput = remember { mutableStateListOf<OutputEntry>() }
 
-    val pickExcelLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            parseFiveColumnExcel(context, uri)
-                .onSuccess { parsed ->
-                    excelRows = parsed
-                    excelFileName = uri.lastPathSegment ?: "list.xlsx"
-                    statusBanner = "فایل اکسل ۵ ستونه با ${parsed.size} قلم بارگذاری شد."
-                }
-                .onFailure { err ->
-                    statusBanner = "خطا در خواندن اکسل: ${err.message}"
-                }
+    var importTarget by remember { mutableStateOf(ExcelImportTarget.NONE) }
+    var activeSingleTransformerTarget by remember { mutableStateOf(transformerTypes.first()) }
+    var activeLineTarget by remember { mutableStateOf(lineTypes.first()) }
+
+    fun saveItemToMap(
+        targetMap: MutableMap<String, MutableList<ConfiguredGroupItem>>,
+        groupKey: String,
+        newItem: ConfiguredGroupItem
+    ) {
+        val list = targetMap.getOrPut(groupKey) { mutableStateListOf() }
+        val existingIdx = list.indexOfFirst { it.itemName.equals(newItem.itemName, ignoreCase = true) }
+        if (existingIdx >= 0) {
+            list[existingIdx] = newItem
+        } else {
+            list.add(newItem)
         }
     }
 
@@ -308,77 +336,76 @@ fun GridEstimationApp() {
         }
     }
 
-    fun saveItemToMap(
-        targetMap: MutableMap<String, MutableList<ConfiguredGroupItem>>,
-        groupKey: String,
-        newItem: ConfiguredGroupItem
-    ) {
-        val list = targetMap.getOrPut(groupKey) { mutableStateListOf() }
-        val existingIdx = list.indexOfFirst { it.itemName.equals(newItem.itemName, ignoreCase = true) }
-        if (existingIdx >= 0) {
-            list[existingIdx] = newItem
-        } else {
-            list.add(newItem)
-        }
-    }
-
     fun applyTransformerToOutput(tName: String, multiplier: Double = 1.0) {
         val safeMult = if (multiplier <= 0.0) 1.0 else multiplier
         val configured = transformerConfigs[tName].orEmpty()
+        val generated = mutableListOf<OutputEntry>()
+
         if (configured.isNotEmpty()) {
             configured.forEach { cfg ->
-                val out = OutputEntry(
+                generated.add(
+                    OutputEntry(
+                        id = UUID.randomUUID().toString(),
+                        section = "ترانس",
+                        subLabel = tName,
+                        itemCode = cfg.itemCode,
+                        itemName = cfg.itemName,
+                        unit = cfg.unit,
+                        qty = cfg.qty * safeMult,
+                        unitPrice = cfg.unitPrice
+                    )
+                )
+            }
+            statusBanner = "$tName (${formatQty(safeMult)}): ${configured.size} قلم ثبت و نمایش داده شد."
+        } else {
+            generated.add(
+                OutputEntry(
                     id = UUID.randomUUID().toString(),
                     section = "ترانس",
                     subLabel = tName,
-                    itemCode = cfg.itemCode,
-                    itemName = cfg.itemName,
-                    unit = cfg.unit,
-                    qty = cfg.qty * safeMult,
-                    unitPrice = cfg.unitPrice
+                    itemCode = "-",
+                    itemName = tName,
+                    unit = "دستگاه",
+                    qty = safeMult,
+                    unitPrice = 0.0
                 )
-                upsertOutputEntry(page2Output, out)
-                upsertOutputEntry(page3TransOutput, out.copy(id = UUID.randomUUID().toString()))
-            }
-            statusBanner = "$tName (${formatQty(safeMult)}): ${configured.size} قلم ثبت‌شده به خروجی ارسال شد."
-        } else {
-            val fallback = OutputEntry(
-                id = UUID.randomUUID().toString(),
-                section = "ترانس",
-                subLabel = tName,
-                itemCode = "-",
-                itemName = tName,
-                unit = "دستگاه",
-                qty = safeMult,
-                unitPrice = 0.0
             )
-            upsertOutputEntry(page2Output, fallback)
-            upsertOutputEntry(page3TransOutput, fallback.copy(id = UUID.randomUUID().toString()))
-            statusBanner = "$tName به خروجی اضافه شد (در صفحه ۴ می‌توانید اقلام این ترانس را تنظیم کنید)."
+            statusBanner = "$tName ثبت شد (در صفحه ۴ می‌توانید اقلام این ترانس را تنظیم کنید)."
+        }
+
+        lastRegisteredTitle = "لیست ثبت‌شده: $tName"
+        lastRegisteredList.clear()
+        lastRegisteredList.addAll(generated)
+
+        generated.forEach { item ->
+            upsertOutputEntry(page2Output, item)
+            upsertOutputEntry(page3TransOutput, item.copy(id = UUID.randomUUID().toString()))
         }
     }
 
     fun applyLineToOutput(lineName: String, multiplier: Double = 1.0) {
         val safeMult = if (multiplier <= 0.0) 1.0 else multiplier
         val configured = lineConfigs[lineName].orEmpty()
+        val generated = mutableListOf<OutputEntry>()
+
         if (configured.isNotEmpty()) {
             configured.forEach { cfg ->
-                val out = OutputEntry(
-                    id = UUID.randomUUID().toString(),
-                    section = "آرایش خط",
-                    subLabel = lineName,
-                    itemCode = cfg.itemCode,
-                    itemName = cfg.itemName,
-                    unit = cfg.unit,
-                    qty = cfg.qty * safeMult,
-                    unitPrice = cfg.unitPrice
+                generated.add(
+                    OutputEntry(
+                        id = UUID.randomUUID().toString(),
+                        section = "آرایش خط",
+                        subLabel = lineName,
+                        itemCode = cfg.itemCode,
+                        itemName = cfg.itemName,
+                        unit = cfg.unit,
+                        qty = cfg.qty * safeMult,
+                        unitPrice = cfg.unitPrice
+                    )
                 )
-                upsertOutputEntry(page2Output, out)
             }
-            statusBanner = "آرایش خط $lineName (${formatQty(safeMult)}): ${configured.size} قلم ثبت‌شده به خروجی ارسال شد."
+            statusBanner = "آرایش خط $lineName (${formatQty(safeMult)}): ${configured.size} قلم ثبت و نمایش داده شد."
         } else {
-            upsertOutputEntry(
-                page2Output,
+            generated.add(
                 OutputEntry(
                     id = UUID.randomUUID().toString(),
                     section = "آرایش خط",
@@ -390,7 +417,41 @@ fun GridEstimationApp() {
                     unitPrice = 0.0
                 )
             )
-            statusBanner = "آرایش خط $lineName به خروجی اضافه شد."
+            statusBanner = "آرایش خط $lineName ثبت شد."
+        }
+
+        lastRegisteredTitle = "لیست ثبت‌شده: آرایش خط $lineName"
+        lastRegisteredList.clear()
+        lastRegisteredList.addAll(generated)
+
+        generated.forEach { item ->
+            upsertOutputEntry(page2Output, item)
+        }
+    }
+
+    fun updateCatalogItemPrice(itemId: String, newPrice: Double) {
+        val safePrice = if (newPrice < 0.0) 0.0 else newPrice
+        val idx = excelItems.indexOfFirst { it.id == itemId }
+        if (idx >= 0) {
+            val updated = excelItems[idx].copy(price = safePrice)
+            excelItems[idx] = updated
+
+            // همگام‌سازی قیمت در اقلام تنظیم‌شده ترانس‌ها و آرایش‌های خط
+            transformerConfigs.values.forEach { list ->
+                for (i in list.indices) {
+                    if (list[i].itemName.equals(updated.itemName, ignoreCase = true)) {
+                        list[i] = list[i].copy(unitPrice = safePrice)
+                    }
+                }
+            }
+            lineConfigs.values.forEach { list ->
+                for (i in list.indices) {
+                    if (list[i].itemName.equals(updated.itemName, ignoreCase = true)) {
+                        list[i] = list[i].copy(unitPrice = safePrice)
+                    }
+                }
+            }
+            statusBanner = "قیمت «${updated.itemName}» به ${formatToman(safePrice)} تومان تغییر یافت."
         }
     }
 
@@ -414,6 +475,9 @@ fun GridEstimationApp() {
             isExtraManual = true
         )
         upsertOutputEntry(page2Output, entry)
+        lastRegisteredTitle = "لیست ثبت‌شده: اقلام اضافی"
+        lastRegisteredList.clear()
+        lastRegisteredList.add(entry)
         statusBanner = "قلم اضافی «${entry.itemName}» به محاسبه کلی و خروجی اضافه شد."
     }
 
@@ -430,6 +494,81 @@ fun GridEstimationApp() {
         }
     }
 
+    val pickExcelLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            parseFourColumnExcel(context, uri)
+                .onSuccess { parsed ->
+                    excelItems.clear()
+                    excelItems.addAll(parsed)
+                    excelFileName = uri.lastPathSegment ?: "list.xlsx"
+
+                    when (importTarget) {
+                        ExcelImportTarget.ALL_TRANSFORMERS -> {
+                            transformerTypes.forEach { tName ->
+                                transformerConfigs[tName] = mutableStateListOf<ConfiguredGroupItem>().apply {
+                                    addAll(parsed.map { row ->
+                                        ConfiguredGroupItem(
+                                            itemCode = row.itemCode,
+                                            itemName = row.itemName,
+                                            qty = row.qty,
+                                            unit = row.unit,
+                                            unitPrice = row.price
+                                        )
+                                    })
+                                }
+                            }
+                            statusBanner = "اکسل ۴ ستونه (${parsed.size} قلم) برای همه ${transformerTypes.size} ترانس تنظیم شد."
+                        }
+
+                        ExcelImportTarget.SINGLE_TRANSFORMER -> {
+                            transformerConfigs[activeSingleTransformerTarget] =
+                                mutableStateListOf<ConfiguredGroupItem>().apply {
+                                    addAll(parsed.map { row ->
+                                        ConfiguredGroupItem(
+                                            itemCode = row.itemCode,
+                                            itemName = row.itemName,
+                                            qty = row.qty,
+                                            unit = row.unit,
+                                            unitPrice = row.price
+                                        )
+                                    })
+                                }
+                            statusBanner = "اکسل ۴ ستونه (${parsed.size} قلم) برای «$activeSingleTransformerTarget» تنظیم شد."
+                        }
+
+                        ExcelImportTarget.LINE_ARRANGEMENT -> {
+                            lineConfigs[activeLineTarget] =
+                                mutableStateListOf<ConfiguredGroupItem>().apply {
+                                    addAll(parsed.map { row ->
+                                        ConfiguredGroupItem(
+                                            itemCode = row.itemCode,
+                                            itemName = row.itemName,
+                                            qty = row.qty,
+                                            unit = row.unit,
+                                            unitPrice = row.price
+                                        )
+                                    })
+                                }
+                            statusBanner = "اکسل ۴ ستونه (${parsed.size} قلم) برای آرایش خط «$activeLineTarget» تنظیم شد."
+                        }
+
+                        ExcelImportTarget.NONE -> {
+                            statusBanner = "فایل اکسل ۴ ستونه با ${parsed.size} قلم بارگذاری شد."
+                        }
+                    }
+                    importTarget = ExcelImportTarget.NONE
+                }
+                .onFailure { err ->
+                    importTarget = ExcelImportTarget.NONE
+                    statusBanner = "خطا در خواندن اکسل: ${err.message}"
+                }
+        } else {
+            importTarget = ExcelImportTarget.NONE
+        }
+    }
+
     val grandTotalAll = page2Output.sumOf { it.totalPrice }
     val grandTotalTransformers = page3TransOutput.sumOf { it.totalPrice }
 
@@ -437,7 +576,7 @@ fun GridEstimationApp() {
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             val title = when (currentPage) {
-                0 -> "صفحه ۱: ترانس، خط و اقلام"
+                0 -> "صفحه ۱: ترانس، آرایش خط و اقلام"
                 1 -> "صفحه ۲: خروجی و محاسبه کلی"
                 2 -> "صفحه ۳: خروجی ترانس"
                 else -> "صفحه ۴: تنظیمات، اکسل و اقلام اضافی"
@@ -509,13 +648,15 @@ fun GridEstimationApp() {
                     transformerTypes = transformerTypes,
                     lineTypes = lineTypes,
                     statusBanner = statusBanner,
+                    lastRegisteredTitle = lastRegisteredTitle,
+                    lastRegisteredList = lastRegisteredList,
                     onPickTransformer = { applyTransformerToOutput(it, 1.0) },
                     onPickLine = { applyLineToOutput(it, 1.0) },
                     onGoToPage4 = { currentPage = 3 }
                 )
 
                 1 -> Page2OutputTableView(
-                    title = "محاسبه کلی (ترانس، خط و اقلام اضافی)",
+                    title = "محاسبه کلی (ترانس، آرایش خط و اقلام اضافی)",
                     items = page2Output,
                     grandTotal = grandTotalAll,
                     onAdjustQty = { id, d -> adjustQty(page2Output, id, d) },
@@ -536,22 +677,23 @@ fun GridEstimationApp() {
                     excelFileName = excelFileName,
                     statusBanner = statusBanner,
                     grandTotalAll = grandTotalAll,
-                    excelRows = excelRows,
+                    excelItems = excelItems,
                     transformerTypes = transformerTypes,
                     lineTypes = lineTypes,
                     transformerConfigs = transformerConfigs,
                     lineConfigs = lineConfigs,
-                    onPickExcel = {
+                    lastRegisteredTitle = lastRegisteredTitle,
+                    lastRegisteredList = lastRegisteredList,
+                    onLaunchExcelImport = { target, singleTrans, lineTarget ->
+                        importTarget = target
+                        activeSingleTransformerTarget = singleTrans
+                        activeLineTarget = lineTarget
                         pickExcelLauncher.launch(
                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                         )
                     },
-                    onAddTransformerType = { newType ->
-                        val clean = newType.trim()
-                        if (clean.isNotEmpty() && !transformerTypes.contains(clean)) {
-                            transformerTypes.add(clean)
-                            statusBanner = "نوع ترانس «$clean» اضافه شد."
-                        }
+                    onUpdateCatalogPrice = { id, newPrice ->
+                        updateCatalogItemPrice(id, newPrice)
                     },
                     onAddLineType = { newLine ->
                         val clean = newLine.trim()
@@ -562,7 +704,7 @@ fun GridEstimationApp() {
                     },
                     onSaveTransformerItem = { tType, cfg ->
                         saveItemToMap(transformerConfigs, tType, cfg)
-                        statusBanner = "قلم «${cfg.itemName}» (${formatQty(cfg.qty)} ${cfg.unit}) برای $tType ثبت شد."
+                        statusBanner = "قلم «${cfg.itemName}» (${formatQty(cfg.qty)}) برای $tType ثبت شد."
                     },
                     onRemoveTransformerItem = { tType, itemId ->
                         transformerConfigs[tType]?.removeAll { it.id == itemId }
@@ -572,7 +714,7 @@ fun GridEstimationApp() {
                     },
                     onSaveLineItem = { lType, cfg ->
                         saveItemToMap(lineConfigs, lType, cfg)
-                        statusBanner = "قلم «${cfg.itemName}» (${formatQty(cfg.qty)} ${cfg.unit}) برای آرایش خط $lType ثبت شد."
+                        statusBanner = "قلم «${cfg.itemName}» (${formatQty(cfg.qty)}) برای آرایش خط $lType ثبت شد."
                     },
                     onRemoveLineItem = { lType, itemId ->
                         lineConfigs[lType]?.removeAll { it.id == itemId }
@@ -600,6 +742,8 @@ private fun Page1OverviewView(
     transformerTypes: List<String>,
     lineTypes: List<String>,
     statusBanner: String?,
+    lastRegisteredTitle: String?,
+    lastRegisteredList: List<OutputEntry>,
     onPickTransformer: (String) -> Unit,
     onPickLine: (String) -> Unit,
     onGoToPage4: () -> Unit
@@ -622,6 +766,15 @@ private fun Page1OverviewView(
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
+            }
+        }
+
+        if (lastRegisteredTitle != null && lastRegisteredList.isNotEmpty()) {
+            item {
+                RegisteredItemsSummaryCard(
+                    title = lastRegisteredTitle,
+                    entries = lastRegisteredList
+                )
             }
         }
 
@@ -688,6 +841,33 @@ private fun Page1OverviewView(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RegisteredItemsSummaryCard(
+    title: String,
+    entries: List<OutputEntry>
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "$title (${entries.size} قلم)",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            entries.forEachIndexed { i, item ->
+                Text(
+                    text = "${i + 1}. [${item.itemCode}] ${item.itemName} — تعداد: ${formatQty(item.qty)} ${item.unit} | فی: ${formatToman(item.unitPrice)} | جمع: ${formatToman(item.totalPrice)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OnBlueContainer
+                )
             }
         }
     }
@@ -919,13 +1099,15 @@ private fun Page4FullSetupView(
     excelFileName: String,
     statusBanner: String?,
     grandTotalAll: Double,
-    excelRows: List<ExcelItemFiveCol>,
+    excelItems: List<CatalogItemRow>,
     transformerTypes: List<String>,
     lineTypes: List<String>,
     transformerConfigs: Map<String, MutableList<ConfiguredGroupItem>>,
     lineConfigs: Map<String, MutableList<ConfiguredGroupItem>>,
-    onPickExcel: () -> Unit,
-    onAddTransformerType: (String) -> Unit,
+    lastRegisteredTitle: String?,
+    lastRegisteredList: List<OutputEntry>,
+    onLaunchExcelImport: (target: ExcelImportTarget, singleTrans: String, lineTarget: String) -> Unit,
+    onUpdateCatalogPrice: (itemId: String, newPrice: Double) -> Unit,
     onAddLineType: (String) -> Unit,
     onSaveTransformerItem: (String, ConfiguredGroupItem) -> Unit,
     onRemoveTransformerItem: (String, String) -> Unit,
@@ -935,21 +1117,21 @@ private fun Page4FullSetupView(
     onRegisterLineNow: (String, Double) -> Unit,
     onAddManualExtraItem: (name: String, code: String, unit: String, qty: Double, price: Double) -> Unit
 ) {
-    var activeTab by remember { mutableIntStateOf(0) } // 0: ترانس‌ها، 1: آرایش خط، 2: اقلام اضافی، 3: جدول اکسل
+    var activeTab by remember { mutableIntStateOf(0) } // 0: ترانس‌ها، 1: آرایش خط، 2: اقلام اضافی، 3: جدول اکسل و قیمت‌ها
     val excelHScroll = rememberScrollState()
 
+    // دیالوگ تغییر قیمت قلم پس از وارد کردن اکسل
+    var editingPriceItem by remember { mutableStateOf<CatalogItemRow?>(null) }
+    var editedPriceInput by remember { mutableStateOf("") }
+
     // وضعیت فرم تنظیم ترانس
-    var selectedTrans by remember(transformerTypes) {
-        mutableStateOf(transformerTypes.firstOrNull() ?: "ترانس 10")
-    }
-    var newTransName by remember { mutableStateOf("") }
+    var selectedTrans by remember { mutableStateOf(transformerTypes.first()) }
     var transMenuOpen by remember { mutableStateOf(false) }
     var transExcelMenuOpen by remember { mutableStateOf(false) }
     var transItemCode by remember { mutableStateOf("") }
     var transItemName by remember { mutableStateOf("") }
-    var transItemUnit by remember { mutableStateOf("عدد") }
-    var transItemPrice by remember { mutableStateOf("0") }
     var transItemQty by remember { mutableStateOf("1") }
+    var transItemPrice by remember { mutableStateOf("0") }
     var transRunCount by remember { mutableStateOf("1") }
 
     // وضعیت فرم تنظیم آرایش خط
@@ -961,17 +1143,51 @@ private fun Page4FullSetupView(
     var lineExcelMenuOpen by remember { mutableStateOf(false) }
     var lineItemCode by remember { mutableStateOf("") }
     var lineItemName by remember { mutableStateOf("") }
-    var lineItemUnit by remember { mutableStateOf("عدد") }
-    var lineItemPrice by remember { mutableStateOf("0") }
     var lineItemQty by remember { mutableStateOf("1") }
+    var lineItemPrice by remember { mutableStateOf("0") }
     var lineRunCount by remember { mutableStateOf("1") }
 
     // وضعیت فرم اقلام اضافی خارج از اکسل برای محاسبه کلی
     var extraName by remember { mutableStateOf("") }
     var extraCode by remember { mutableStateOf("") }
-    var extraUnit by remember { mutableStateOf("عدد") }
     var extraQty by remember { mutableStateOf("1") }
     var extraPrice by remember { mutableStateOf("") }
+
+    if (editingPriceItem != null) {
+        val targetRow = editingPriceItem!!
+        AlertDialog(
+            onDismissRequest = { editingPriceItem = null },
+            title = { Text("تغییر قیمت: ${targetRow.itemName}", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = editedPriceInput,
+                    onValueChange = { editedPriceInput = it },
+                    label = { Text("قیمت جدید (تومان)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateCatalogPrice(targetRow.id, parseCleanPrice(editedPriceInput))
+                        editingPriceItem = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                ) {
+                    Text("ذخیره قیمت")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingPriceItem = null }) {
+                    Text("انصراف")
+                }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -997,7 +1213,9 @@ private fun Page4FullSetupView(
                         color = MaterialTheme.colorScheme.onSecondary
                     )
                     Button(
-                        onClick = onPickExcel,
+                        onClick = {
+                            onLaunchExcelImport(ExcelImportTarget.NONE, selectedTrans, selectedLine)
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -1005,7 +1223,7 @@ private fun Page4FullSetupView(
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("انتخاب اکسل", fontWeight = FontWeight.Bold)
+                        Text("انتخاب اکسل ۴ ستونه", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1013,7 +1231,7 @@ private fun Page4FullSetupView(
 
         item {
             Text(
-                text = "فایل: $excelFileName (${excelRows.size} ردیف ۵ ستونه)",
+                text = "فایل: $excelFileName (${excelItems.size} ردیف)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold
@@ -1039,7 +1257,7 @@ private fun Page4FullSetupView(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val tabs = listOf("تنظیم ترانس", "آرایش خط", "اقلام اضافی", "جدول اکسل (RTL)")
+                val tabs = listOf("تنظیم ترانس", "آرایش خط", "اقلام اضافی", "جدول اکسل و قیمت")
                 tabs.forEachIndexed { index, label ->
                     FilterChip(
                         selected = activeTab == index,
@@ -1064,34 +1282,32 @@ private fun Page4FullSetupView(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("تنظیم و ثبت اقلام در ترانس‌ها", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text("تنظیم و ثبت اقلام ترانس‌ها (بدون افزودن نوع ترانس جدید)", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = newTransName,
-                                onValueChange = { newTransName = it },
-                                label = { Text("نوع ترانس جدید") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
                                 onClick = {
-                                    if (newTransName.isNotBlank()) {
-                                        onAddTransformerType(newTransName)
-                                        selectedTrans = newTransName.trim()
-                                        newTransName = ""
-                                    }
+                                    onLaunchExcelImport(ExcelImportTarget.ALL_TRANSFORMERS, selectedTrans, selectedLine)
                                 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = YellowContainer,
+                                    contentColor = OnYellowContainer
                                 )
                             ) {
-                                Text("افزودن ترانس")
+                                Text("اکسل برای همه ترانس‌ها", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onLaunchExcelImport(ExcelImportTarget.SINGLE_TRANSFORMER, selectedTrans, selectedLine)
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color.White,
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                )
+                            ) {
+                                Text("اکسل برای $selectedTrans", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
                             }
                         }
 
@@ -1133,16 +1349,16 @@ private fun Page4FullSetupView(
                                         contentColor = OnYellowContainer
                                     )
                                 ) {
-                                    Text("انتخاب از اکسل", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("انتخاب قلم از اکسل", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(expanded = transExcelMenuOpen, onDismissRequest = { transExcelMenuOpen = false }) {
-                                    excelRows.forEach { row ->
+                                    excelItems.forEach { row ->
                                         DropdownMenuItem(
-                                            text = { Text("${row.itemName} (${formatToman(row.price)})") },
+                                            text = { Text("${row.itemName} (تعداد: ${formatQty(row.qty)})") },
                                             onClick = {
                                                 transItemCode = row.itemCode
                                                 transItemName = row.itemName
-                                                transItemUnit = row.unit
+                                                transItemQty = formatQty(row.qty)
                                                 transItemPrice = row.price.toLong().toString()
                                                 transExcelMenuOpen = false
                                             }
@@ -1172,11 +1388,11 @@ private fun Page4FullSetupView(
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = transItemUnit,
-                                onValueChange = { transItemUnit = it },
-                                label = { Text("واحد") },
+                                value = transItemCode,
+                                onValueChange = { transItemCode = it },
+                                label = { Text("کد کالا") },
                                 singleLine = true,
-                                modifier = Modifier.weight(0.8f)
+                                modifier = Modifier.weight(1f)
                             )
                             OutlinedTextField(
                                 value = transItemPrice,
@@ -1184,7 +1400,7 @@ private fun Page4FullSetupView(
                                 label = { Text("قیمت (تومان)") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
-                                modifier = Modifier.weight(1.2f)
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
@@ -1196,9 +1412,8 @@ private fun Page4FullSetupView(
                                         ConfiguredGroupItem(
                                             itemCode = transItemCode.ifBlank { "-" },
                                             itemName = transItemName.trim(),
-                                            unit = transItemUnit.ifBlank { "عدد" },
-                                            unitPrice = parseCleanPrice(transItemPrice),
-                                            qty = parseCleanDouble(transItemQty, 1.0)
+                                            qty = parseCleanDouble(transItemQty, 1.0),
+                                            unitPrice = parseCleanPrice(transItemPrice)
                                         )
                                     )
                                     transItemName = ""
@@ -1228,7 +1443,7 @@ private fun Page4FullSetupView(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${cfg.itemName} | ${formatQty(cfg.qty)} ${cfg.unit} | ${formatToman(cfg.unitPrice)}",
+                                        text = "${cfg.itemName} | تعداد: ${formatQty(cfg.qty)} | فی: ${formatToman(cfg.unitPrice)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.weight(1f)
                                     )
@@ -1265,7 +1480,7 @@ private fun Page4FullSetupView(
                                     contentColor = MaterialTheme.colorScheme.onSecondary
                                 )
                             ) {
-                                Text("ثبت ترانس در خروجی", fontWeight = FontWeight.Bold)
+                                Text("ثبت و نمایش لیست ترانس", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1314,6 +1529,19 @@ private fun Page4FullSetupView(
                             }
                         }
 
+                        OutlinedButton(
+                            onClick = {
+                                onLaunchExcelImport(ExcelImportTarget.LINE_ARRANGEMENT, selectedTrans, selectedLine)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = YellowContainer,
+                                contentColor = OnYellowContainer
+                            )
+                        ) {
+                            Text("وارد کردن اکسل ۴ ستونه برای آرایش خط «$selectedLine»", fontWeight = FontWeight.Bold)
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1355,13 +1583,13 @@ private fun Page4FullSetupView(
                                     Text("انتخاب قلم از اکسل", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(expanded = lineExcelMenuOpen, onDismissRequest = { lineExcelMenuOpen = false }) {
-                                    excelRows.forEach { row ->
+                                    excelItems.forEach { row ->
                                         DropdownMenuItem(
-                                            text = { Text("${row.itemName} (${formatToman(row.price)})") },
+                                            text = { Text("${row.itemName} (تعداد: ${formatQty(row.qty)})") },
                                             onClick = {
                                                 lineItemCode = row.itemCode
                                                 lineItemName = row.itemName
-                                                lineItemUnit = row.unit
+                                                lineItemQty = formatQty(row.qty)
                                                 lineItemPrice = row.price.toLong().toString()
                                                 lineExcelMenuOpen = false
                                             }
@@ -1391,11 +1619,11 @@ private fun Page4FullSetupView(
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = lineItemUnit,
-                                onValueChange = { lineItemUnit = it },
-                                label = { Text("واحد") },
+                                value = lineItemCode,
+                                onValueChange = { lineItemCode = it },
+                                label = { Text("کد کالا") },
                                 singleLine = true,
-                                modifier = Modifier.weight(0.8f)
+                                modifier = Modifier.weight(1f)
                             )
                             OutlinedTextField(
                                 value = lineItemPrice,
@@ -1403,7 +1631,7 @@ private fun Page4FullSetupView(
                                 label = { Text("قیمت (تومان)") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
-                                modifier = Modifier.weight(1.2f)
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
@@ -1415,9 +1643,8 @@ private fun Page4FullSetupView(
                                         ConfiguredGroupItem(
                                             itemCode = lineItemCode.ifBlank { "-" },
                                             itemName = lineItemName.trim(),
-                                            unit = lineItemUnit.ifBlank { "عدد" },
-                                            unitPrice = parseCleanPrice(lineItemPrice),
-                                            qty = parseCleanDouble(lineItemQty, 1.0)
+                                            qty = parseCleanDouble(lineItemQty, 1.0),
+                                            unitPrice = parseCleanPrice(lineItemPrice)
                                         )
                                     )
                                     lineItemName = ""
@@ -1447,7 +1674,7 @@ private fun Page4FullSetupView(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${cfg.itemName} | ${formatQty(cfg.qty)} ${cfg.unit} | ${formatToman(cfg.unitPrice)}",
+                                        text = "${cfg.itemName} | تعداد: ${formatQty(cfg.qty)} | فی: ${formatToman(cfg.unitPrice)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.weight(1f)
                                     )
@@ -1484,7 +1711,7 @@ private fun Page4FullSetupView(
                                     contentColor = MaterialTheme.colorScheme.onSecondary
                                 )
                             ) {
-                                Text("ثبت آرایش خط در خروجی", fontWeight = FontWeight.Bold)
+                                Text("ثبت و نمایش لیست آرایش", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1503,11 +1730,6 @@ private fun Page4FullSetupView(
                         Text(
                             "اقلام اضافی (خارج از اکسل) و ورود به محاسبه کلی",
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Text(
-                            "اگر قلمی در فایل اکسل نباشد، نام، تعداد، واحد و قیمت آن را وارد کنید تا مستقیم در محاسبه کلی لحاظ شود.",
-                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
 
@@ -1538,13 +1760,6 @@ private fun Page4FullSetupView(
                                 modifier = Modifier.weight(0.8f)
                             )
                             OutlinedTextField(
-                                value = extraUnit,
-                                onValueChange = { extraUnit = it },
-                                label = { Text("واحد") },
-                                singleLine = true,
-                                modifier = Modifier.weight(0.8f)
-                            )
-                            OutlinedTextField(
                                 value = extraPrice,
                                 onValueChange = { extraPrice = it },
                                 label = { Text("قیمت (تومان)") },
@@ -1560,7 +1775,7 @@ private fun Page4FullSetupView(
                                     onAddManualExtraItem(
                                         extraName,
                                         extraCode,
-                                        extraUnit,
+                                        "عدد",
                                         parseCleanDouble(extraQty, 1.0),
                                         parseCleanPrice(extraPrice)
                                     )
@@ -1588,7 +1803,7 @@ private fun Page4FullSetupView(
         if (activeTab == 3) {
             item {
                 Text(
-                    "لیست اکسل ۵ ستونه (راست‌به‌چپ — برای انتخاب سریع روی ردیف بزنید):",
+                    "جدول اکسل راست‌به‌چپ (برای تغییر قیمت هر قلم روی دکمه ویرایش یا قیمت بزنید):",
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -1607,36 +1822,61 @@ private fun Page4FullSetupView(
                             Row {
                                 RtlCell("ردیف", 65.dp, GridHeaderBg, Color.White, bold = true)
                                 RtlCell("کد کالا", 105.dp, GridHeaderBg, Color.White, bold = true)
-                                RtlCell("نام کالا", 210.dp, GridHeaderBg, Color.White, bold = true)
-                                RtlCell("واحد", 80.dp, GridHeaderBg, Color.White, bold = true)
-                                RtlCell("قیمت", 125.dp, GridHeaderBg, Color.White, bold = true)
+                                RtlCell("نام کالا", 195.dp, GridHeaderBg, Color.White, bold = true)
+                                RtlCell("تعداد", 85.dp, GridHeaderBg, Color.White, bold = true)
+                                RtlCell("قیمت (تومان)", 125.dp, GridHeaderBg, Color.White, bold = true)
+                                RtlCell("تغییر قیمت", 95.dp, GridHeaderBg, Color.White, bold = true)
                             }
                         }
 
-                        itemsIndexed(excelRows) { idx, row ->
+                        itemsIndexed(excelItems, key = { _, it -> it.id }) { idx, row ->
                             val bg = if (idx % 2 == 0) Color.White else GridStripeBg
-                            val onPickRow: () -> Unit = {
-                                transItemCode = row.itemCode
-                                transItemName = row.itemName
-                                transItemUnit = row.unit
-                                transItemPrice = row.price.toLong().toString()
-
-                                lineItemCode = row.itemCode
-                                lineItemName = row.itemName
-                                lineItemUnit = row.unit
-                                lineItemPrice = row.price.toLong().toString()
-                                activeTab = 0
+                            val openEditor: () -> Unit = {
+                                editingPriceItem = row
+                                editedPriceInput = row.price.toLong().toString()
                             }
-                            Row {
-                                RtlCell(row.rowNumber, 65.dp, BlueContainer, OnBlueContainer, bold = true, onClick = onPickRow)
-                                RtlCell(row.itemCode, 105.dp, bg, OnBlueContainer, onClick = onPickRow)
-                                RtlCell(row.itemName, 210.dp, bg, OnBlueContainer, bold = true, onClick = onPickRow)
-                                RtlCell(row.unit, 80.dp, bg, OnBlueContainer, onClick = onPickRow)
-                                RtlCell(formatToman(row.price), 125.dp, YellowContainer, OnYellowContainer, bold = true, onClick = onPickRow)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RtlCell(row.rowNumber, 65.dp, BlueContainer, OnBlueContainer, bold = true)
+                                RtlCell(row.itemCode, 105.dp, bg, OnBlueContainer)
+                                RtlCell(row.itemName, 195.dp, bg, OnBlueContainer, bold = true)
+                                RtlCell(formatQty(row.qty), 85.dp, bg, OnBlueContainer)
+                                RtlCell(
+                                    text = formatToman(row.price),
+                                    width = 125.dp,
+                                    bgColor = YellowContainer,
+                                    textColor = OnYellowContainer,
+                                    bold = true,
+                                    onClick = openEditor
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(95.dp)
+                                        .height(44.dp)
+                                        .background(bg)
+                                        .border(0.7.dp, GridBorderColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    IconButton(
+                                        onClick = openEditor,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "تغییر قیمت", tint = BluePrimary)
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        // نمایش لیست ثبت‌شده بلافاصله پس از ثبت ترانس، آرایش خط یا اقلام اضافی
+        if (lastRegisteredTitle != null && lastRegisteredList.isNotEmpty()) {
+            item {
+                RegisteredItemsSummaryCard(
+                    title = lastRegisteredTitle,
+                    entries = lastRegisteredList
+                )
             }
         }
     }
