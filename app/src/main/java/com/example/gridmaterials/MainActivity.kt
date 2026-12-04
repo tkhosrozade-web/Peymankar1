@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.apache.poi.ss.usermodel.DataFormatter
+import org.apache.poi.ss.usermodel.Sheet
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import java.text.NumberFormat
 import java.util.Locale
@@ -137,8 +138,8 @@ data class OutputItemEntry(
     val totalPrice: Double get() = qty * unitPrice
 }
 
-private object DefaultCatalog {
-    val transformerHeaders = listOf(
+private object WorkbookDefaults {
+    val transformerHeaders: List<String> = listOf(
         "ترانس 10",
         "ترانس 15",
         "ترانس 25,1",
@@ -153,8 +154,8 @@ private object DefaultCatalog {
         "ترانس 315"
     )
 
-    val lineOptions = listOf("1F", "2F", "3F", "T")
-    val extraOnlyOptions = listOf("کنتور", "جرقه گیر", "برق گیر")
+    val lineOptions: List<String> = listOf("1F", "2F", "3F", "T")
+    val extraOnlyOptions: List<String> = listOf("کنتور", "جرقه گیر", "برق گیر")
 }
 
 private fun parseCleanDouble(raw: String, defaultValue: Double): Double {
@@ -172,7 +173,7 @@ private fun parseCleanPrice(raw: String): Double {
 }
 
 private fun parseSimpleGroupSheet(
-    sheet: org.apache.poi.ss.usermodel.Sheet?,
+    sheet: Sheet?,
     formatter: DataFormatter,
     defaultGroupName: String
 ): List<SimpleGroupMaterialRow> {
@@ -211,7 +212,6 @@ private fun parseWorkbookCatalog(context: Context, uri: Uri): Result<LoadedWorkb
             XSSFWorkbook(input).use { wb ->
                 val formatter = DataFormatter()
 
-                // ۱. شیت ترانس‌ها (فاکتور فروش یا شیت اول)
                 val invoiceSheet = wb.getSheet("فاکتور فروش") ?: wb.getSheetAt(0)
                 val headerRow = invoiceSheet.getRow(0)
                     ?: error("ردیف سرستون در شیت ترانس یافت نشد.")
@@ -256,20 +256,18 @@ private fun parseWorkbookCatalog(context: Context, uri: Uri): Result<LoadedWorkb
                     )
                 }
 
-                // ۲. شیت خط (اختیاری)
                 val lineSheet = wb.getSheet("خط") ?: wb.getSheet("Line")
                 val parsedLines = parseSimpleGroupSheet(lineSheet, formatter, "خط")
                 val extractedLineHeaders = parsedLines.map { it.groupKey }.distinct()
-                    .ifEmpty { DefaultCatalog.lineOptions }
+                    .ifEmpty { WorkbookDefaults.lineOptions }
 
-                // ۳. شیت اقلام فقط (اختیاری)
                 val extraSheet = wb.getSheet("اقلام فقط") ?: wb.getSheet("Extra")
                 val parsedExtras = parseSimpleGroupSheet(extraSheet, formatter, "اقلام فقط")
                 val extractedExtraHeaders = parsedExtras.map { it.groupKey }.distinct()
-                    .ifEmpty { DefaultCatalog.extraOnlyOptions }
+                    .ifEmpty { WorkbookDefaults.extraOnlyOptions }
 
                 LoadedWorkbookCatalog(
-                    transformerHeaders = transformerCols.map { it.second }.ifEmpty { DefaultCatalog.transformerHeaders },
+                    transformerHeaders = transformerCols.map { it.second }.ifEmpty { WorkbookDefaults.transformerHeaders },
                     transformerRows = parsedTransformers,
                     lineHeaders = extractedLineHeaders,
                     lineRows = parsedLines,
@@ -309,13 +307,13 @@ fun GridMaterialsApp() {
     var lineOpen by remember { mutableStateOf(false) }
     var onlyItemsOpen by remember { mutableStateOf(false) }
 
-    var transformerHeaders by remember { mutableStateOf(DefaultCatalog.transformerHeaders) }
+    var transformerHeaders by remember { mutableStateOf(WorkbookDefaults.transformerHeaders) }
     var transformerRows by remember { mutableStateOf<List<TransformerMaterialRow>>(emptyList()) }
 
-    var lineHeaders by remember { mutableStateOf(DefaultCatalog.lineOptions) }
+    var lineHeaders by remember { mutableStateOf(WorkbookDefaults.lineOptions) }
     var lineRows by remember { mutableStateOf<List<SimpleGroupMaterialRow>>(emptyList()) }
 
-    var extraHeaders by remember { mutableStateOf(DefaultCatalog.extraOnlyOptions) }
+    var extraHeaders by remember { mutableStateOf(WorkbookDefaults.extraOnlyOptions) }
     var extraRows by remember { mutableStateOf<List<SimpleGroupMaterialRow>>(emptyList()) }
 
     var excelSourceLabel by remember { mutableStateOf("هنوز فایل list.xlsx انتخاب نشده است") }
