@@ -472,7 +472,6 @@ fun GridEstimationApp() {
                             priceCatalog.addAll(rows)
                             priceFileLabel = uri.lastPathSegment ?: "prices.xlsx"
 
-                            // به‌روزرسانی قیمت در اقلام ثبت‌شده ترانس‌ها و آرایش‌ها
                             val lookup = buildMap {
                                 rows.forEach { p ->
                                     put(p.itemName.trim().lowercase(Locale.ROOT), p)
@@ -630,7 +629,7 @@ fun GridEstimationApp() {
         price: Double
     ) {
         if (name.isBlank()) return
-        val list = targetMap.getOrPut(groupName) { mutableStateListOf() }
+        val list = targetMap.getOrPut(groupName) { mutableStateListOf<GroupEditableItem>() }
         val matchedPrice = priceLookup[name.trim().lowercase(Locale.ROOT)]
         list.add(
             GroupEditableItem(
@@ -773,7 +772,7 @@ fun GridEstimationApp() {
                         val clean = newLine.trim()
                         if (clean.isNotEmpty() && !lineNames.contains(clean)) {
                             lineNames.add(clean)
-                            lineItemsMap.getOrPut(clean) { mutableStateListOf() }
+                            lineItemsMap.getOrPut(clean) { mutableStateListOf<GroupEditableItem>() }
                             statusMessage = "آرایش خط «$clean» به لیست اضافه شد."
                         }
                     },
@@ -1167,8 +1166,8 @@ private fun Page4UnifiedManagerScreen(
     priceCatalog: List<PriceCatalogRow>,
     transformerNames: List<String>,
     lineNames: List<String>,
-    transformerItemsMap: Map<String, MutableList<GroupEditableItem>>,
-    lineItemsMap: Map<String, MutableList<GroupEditableItem>>,
+    transformerItemsMap: MutableMap<String, MutableList<GroupEditableItem>>,
+    lineItemsMap: MutableMap<String, MutableList<GroupEditableItem>>,
     allGroupColumns: List<String>,
     exportMatrixRows: List<MatrixExportRow>,
     onTriggerPriceImport: () -> Unit,
@@ -1186,21 +1185,18 @@ private fun Page4UnifiedManagerScreen(
     onUpdateCatalogPrice: (id: String, newPrice: Double) -> Unit,
     onExportMatrixExcel: () -> Unit
 ) {
-    var activeSection by remember { mutableIntStateOf(0) } // 0: ترانس‌ها، 1: آرایش خط، 2: اکسل قیمت (۵ ستونه)، 3: ماتریس و خروجی اکسل
+    var activeSection by remember { mutableIntStateOf(0) }
     val hScroll = rememberScrollState()
 
-    // کنترل باز بودن هر ترانس یا آرایش خط برای ویرایش اقلام داخلی
     val expandedTransformers = remember { mutableStateMapOf<String, Boolean>() }
     val expandedLines = remember { mutableStateMapOf<String, Boolean>() }
 
     var newLineArrangementInput by remember { mutableStateOf("") }
 
-    // دیالوگ ویرایش دقیق یک قلم داخلی در ترانس یا آرایش خط
     var editingGroupItem by remember { mutableStateOf<Triple<String, Boolean, GroupEditableItem>?>(null) }
     var editQtyField by remember { mutableStateOf("") }
     var editPriceField by remember { mutableStateOf("") }
 
-    // دیالوگ تغییر قیمت در جدول ۵ ستونه قیمت
     var editingPriceCatalogRow by remember { mutableStateOf<PriceCatalogRow?>(null) }
     var catalogPriceField by remember { mutableStateOf("") }
 
@@ -1277,7 +1273,6 @@ private fun Page4UnifiedManagerScreen(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // نوار بالای صفحه ۴: جمع کل + دکمه استخراج اکسل نهایی
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondary),
@@ -1326,7 +1321,6 @@ private fun Page4UnifiedManagerScreen(
             }
         }
 
-        // تب‌های بخش‌های صفحه ۴
         item {
             Row(
                 modifier = Modifier
@@ -1356,7 +1350,6 @@ private fun Page4UnifiedManagerScreen(
             }
         }
 
-        // بخش ۰: وارد کردن اکسل ۴ ستونه و لیست ترانس‌ها در همان صفحه ۴ با قابلیت باز کردن و ویرایش اقلام داخلی
         if (activeSection == 0) {
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1387,7 +1380,7 @@ private fun Page4UnifiedManagerScreen(
 
             itemsIndexed(transformerNames) { _, tName ->
                 val isOpen = expandedTransformers[tName] ?: false
-                val itemsList = transformerItemsMap.getOrPut(tName) { mutableStateListOf() }
+                val itemsList = transformerItemsMap.getOrPut(tName) { mutableStateListOf<GroupEditableItem>() }
 
                 EditableGroupAccordionCard(
                     groupTitle = tName,
@@ -1411,7 +1404,6 @@ private fun Page4UnifiedManagerScreen(
             }
         }
 
-        // بخش ۱: افزودن آرایش خط، وارد کردن اکسل ۴ ستونه آرایش خط و لیست آرایش‌ها در همان صفحه ۴ با قابلیت باز کردن و ویرایش اقلام داخلی
         if (activeSection == 1) {
             item {
                 Card(
@@ -1455,7 +1447,7 @@ private fun Page4UnifiedManagerScreen(
 
             itemsIndexed(lineNames) { _, lName ->
                 val isOpen = expandedLines[lName] ?: false
-                val itemsList = lineItemsMap.getOrPut(lName) { mutableStateListOf() }
+                val itemsList = lineItemsMap.getOrPut(lName) { mutableStateListOf<GroupEditableItem>() }
 
                 EditableGroupAccordionCard(
                     groupTitle = "آرایش خط: $lName",
@@ -1479,7 +1471,6 @@ private fun Page4UnifiedManagerScreen(
             }
         }
 
-        // بخش ۲: جدول اکسلی ۵ ستونه قیمت‌ها با امکان تغییر قیمت اقلام
         if (activeSection == 2) {
             item {
                 Button(
@@ -1552,7 +1543,6 @@ private fun Page4UnifiedManagerScreen(
             }
         }
 
-        // بخش ۳: پیش‌نمایش اکسلی ماتریس نهایی و استخراج فایل اکسل کل
         if (activeSection == 3) {
             item {
                 Button(
@@ -1687,7 +1677,6 @@ private fun EditableGroupAccordionCard(
                         )
                     }
 
-                    // جدول اکسلی اقلام داخلی قابل ویرایش
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1754,7 +1743,6 @@ private fun EditableGroupAccordionCard(
                         }
                     }
 
-                    // افزودن قلم جدید به همین ترانس یا آرایش خط
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = newRowNum,
